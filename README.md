@@ -34,16 +34,23 @@ Sebagai Data Engineer, tugas utama adalah:
 
 ## 🏗️ Task 1: Membuat Data Warehouse
 
-Database baru bernama **DWH** dibuat di SQL Server dengan 4 tabel:
+Database baru bernama **DWH** dibuat di SQL Server dengan 4 tabel menggunakan **Snowflake Schema**.
+
+### Mengapa Snowflake Schema?
+
+Struktur DWH ini menggunakan Snowflake Schema karena DimCustomer tidak langsung terhubung ke FactTransaction, melainkan melalui DimAccount. Ini masuk akal untuk kasus perbankan karena:
+- Satu customer bisa punya **banyak account**
+- Memisahkan DimCustomer dan DimAccount menghindari duplikasi data customer
+- Lebih mudah di-maintain kalau ada perubahan data customer
 
 ### Schema
 
 ```
-DimBranch ──────────────────────┐
-                                 │
-DimAccount ──── (FK) ───────── FactTransaction
-    │                            │
-    └──── (FK) ─── DimCustomer  └──── (FK) ─── DimBranch
+DimCustomer
+     ↑
+CustomerID (FK)
+     │
+DimAccount ──── AccountID (FK) ──── FactTransaction ──── BranchID (FK) ──── DimBranch
 ```
 
 ### DDL Script
@@ -59,16 +66,6 @@ CREATE TABLE DimBranch (
     BranchLocation  VARCHAR(255)
 );
 
--- Tabel DimAccount
-CREATE TABLE DimAccount (
-    AccountID       INT PRIMARY KEY,
-    CustomerID      INT,
-    AccountType     VARCHAR(50),
-    Balance         DECIMAL(18,2),
-    DateOpened      DATE,
-    Status          VARCHAR(20)
-);
-
 -- Tabel DimCustomer
 CREATE TABLE DimCustomer (
     CustomerID      INT PRIMARY KEY,
@@ -79,6 +76,18 @@ CREATE TABLE DimCustomer (
     Age             INT,
     Gender          VARCHAR(20),
     Email           VARCHAR(100)
+);
+
+-- Tabel DimAccount
+-- CustomerID di sini FK ke DimCustomer (Snowflake Schema)
+CREATE TABLE DimAccount (
+    AccountID       INT PRIMARY KEY,
+    CustomerID      INT,
+    AccountType     VARCHAR(50),
+    Balance         DECIMAL(18,2),
+    DateOpened      DATE,
+    Status          VARCHAR(20),
+    FOREIGN KEY (CustomerID) REFERENCES DimCustomer(CustomerID)
 );
 
 -- Tabel FactTransaction
@@ -93,6 +102,8 @@ CREATE TABLE FactTransaction (
     FOREIGN KEY (BranchID)  REFERENCES DimBranch(BranchID)
 );
 ```
+
+> **Catatan:** Urutan pembuatan tabel penting — DimCustomer harus dibuat sebelum DimAccount karena DimAccount mereferensikan DimCustomer via Foreign Key.
 
 ---
 
@@ -142,20 +153,13 @@ df_branch.to_sql('DimBranch', engine_dwh, if_exists='append', index=False)
 print(f"DimBranch selesai! {len(df_branch)} baris dimuat.")
 
 # ============================================
-# ETL DimAccount
-# ============================================
-print("Loading DimAccount...")
-df_account = pd.read_sql("SELECT account_id, customer_id, account_type, balance, date_opened, status FROM account", engine_source)
-df_account.columns = ['AccountID', 'CustomerID', 'AccountType', 'Balance', 'DateOpened', 'Status']
-df_account.to_sql('DimAccount', engine_dwh, if_exists='append', index=False)
-print(f"DimAccount selesai! {len(df_account)} baris dimuat.")
-
-# ============================================
-# ETL DimCustomer (JOIN customer + city + state)
+# ETL DimCustomer
+# DimCustomer harus di-load SEBELUM DimAccount
+# karena DimAccount FK ke DimCustomer
 # ============================================
 print("Loading DimCustomer...")
 query_customer = """
-    SELECT 
+    SELECT
         c.customer_id,
         c.customer_name,
         c.address,
@@ -181,8 +185,20 @@ df_customer['Gender']       = df_customer['Gender'].str.upper()
 df_customer.to_sql('DimCustomer', engine_dwh, if_exists='append', index=False)
 print(f"DimCustomer selesai! {len(df_customer)} baris dimuat.")
 
+# ============================================
+# ETL DimAccount
+# Di-load SETELAH DimCustomer karena ada FK ke DimCustomer
+# ============================================
+print("Loading DimAccount...")
+df_account = pd.read_sql("SELECT account_id, customer_id, account_type, balance, date_opened, status FROM account", engine_source)
+df_account.columns = ['AccountID', 'CustomerID', 'AccountType', 'Balance', 'DateOpened', 'Status']
+df_account.to_sql('DimAccount', engine_dwh, if_exists='append', index=False)
+print(f"DimAccount selesai! {len(df_account)} baris dimuat.")
+
 print("\n✅ Semua Dimension Table berhasil dimuat!")
 ```
+
+> **Catatan:** Urutan loading penting — DimCustomer harus di-load sebelum DimAccount karena ada Foreign Key constraint.
 
 ---
 
@@ -366,7 +382,7 @@ project/
 │   ├── transaction_excel.xlsx
 │   └── transaction_csv.csv
 │
-├── etl_dimension.py      # ETL DimAccount, DimBranch, DimCustomer
+├── etl_dimension.py      # ETL DimBranch, DimCustomer, DimAccount
 ├── etl_fact.py           # ETL FactTransaction (gabung 3 sumber)
 └── README.md
 ```
